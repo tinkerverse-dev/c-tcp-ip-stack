@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Build, Test, and Sanitize (c-tcp-ip-stack)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run unit tests
+        run: make CC=${{ matrix.cc }} clean test
+      - name: Run ASan and UBSan
+        run: make CC=${{ matrix.cc }} clean sanitize
+      - name: Compile Linux TUN/TAP driver and harness
+        run: make CC=${{ matrix.cc }} build/test_tuntap_linux
