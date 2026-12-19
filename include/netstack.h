@@ -110,6 +110,9 @@ typedef struct {
     uint32_t snd_wnd;
     uint32_t rcv_nxt;
     uint32_t rcv_wnd;
+    uint32_t ooo_drops;
+    uint32_t dup_acks_sent;
+    int max_retries;
     TcpRetransmitSlot retx;
 } TcpSocket;
 
@@ -117,8 +120,16 @@ typedef struct {
     uint8_t local_mac[ETH_ALEN];
     uint32_t local_ip;
     ArpEntry arp_cache[ARP_CACHE_MAX];
+    size_t arp_evict_idx;
+    uint16_t ip_ident;
+    uint16_t udp_echo_port;
+    uint16_t tcp_listen_port;
+    TcpSocket tcp_conn;
     uint32_t arp_replies_sent;
     uint32_t icmp_replies_sent;
+    uint32_t udp_replies_sent;
+    uint32_t tcp_replies_sent;
+    uint32_t tcp_rsts_sent;
 } NetStack;
 
 uint16_t net_read_u16(const uint8_t *p);
@@ -155,6 +166,9 @@ size_t dns_build_query(uint8_t *out, size_t cap, uint16_t id, const char *hostna
 int dns_parse_first_a_record(const uint8_t *msg, size_t len, uint16_t expected_id,
                              char *resolved_name, size_t name_cap, uint32_t *ipv4_out);
 
+int tcp_parse(const uint8_t *buf, size_t len, uint32_t src_ip, uint32_t dst_ip, TcpSegment *seg);
+size_t tcp_build_rst(uint32_t local_ip, uint32_t remote_ip, const TcpSegment *incoming, uint8_t *out, size_t cap);
+
 void tcp_socket_init(TcpSocket *sock, TcpState initial, uint32_t lip, uint16_t lport, uint32_t rip, uint16_t rport);
 int tcp_fsm_connect(TcpSocket *sock, uint32_t isn, uint8_t *seg_out, size_t cap, size_t *out_len);
 int tcp_fsm_send_data(TcpSocket *sock, const uint8_t *data, size_t len, uint8_t *seg_out, size_t cap, size_t *out_len);
@@ -163,6 +177,8 @@ int tcp_fsm_on_segment(TcpSocket *sock, const TcpSegment *seg, uint8_t *reply_ou
 int tcp_fsm_tick_retransmit(TcpSocket *sock, uint8_t *seg_out, size_t cap, size_t *out_len);
 
 void netstack_init(NetStack *ns, const uint8_t mac[ETH_ALEN], uint32_t ip);
+void netstack_enable_udp_echo(NetStack *ns, uint16_t port);
+void netstack_enable_tcp_echo(NetStack *ns, uint16_t port);
 size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, uint8_t *reply_frame, size_t reply_cap);
 
 #endif

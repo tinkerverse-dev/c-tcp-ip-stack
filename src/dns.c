@@ -3,7 +3,11 @@
 #include <string.h>
 
 size_t dns_build_query(uint8_t *out, size_t cap, uint16_t id, const char *hostname, uint16_t qtype) {
-    if (out == NULL || hostname == NULL || cap < 24U) {
+    if (out == NULL || hostname == NULL || hostname[0] == '\0' || cap < 24U) {
+        return 0U;
+    }
+    size_t hlen = strlen(hostname);
+    if (hlen > 253U) {
         return 0U;
     }
     memset(out, 0, 12U);
@@ -26,6 +30,9 @@ size_t dns_build_query(uint8_t *out, size_t cap, uint16_t id, const char *hostna
             break;
         }
         p = dot + 1;
+        if (*p == '\0') {
+            return 0U;
+        }
     }
     out[pos++] = 0U;
     net_write_u16(out + pos, qtype);
@@ -50,12 +57,19 @@ static int dns_read_name(const uint8_t *msg, size_t len, size_t offset, char *ou
             if (pos + 1U >= len || ++jumps > 16U) {
                 return -1;
             }
+            size_t target = (size_t)(((uint16_t)(b & 0x3FU) << 8) | (uint16_t)msg[pos + 1U]);
+            if (target >= len) {
+                return -1;
+            }
             if (!jumped && after_offset != NULL) {
                 *after_offset = pos + 2U;
             }
-            pos = (size_t)(((uint16_t)(b & 0x3FU) << 8) | (uint16_t)msg[pos + 1U]);
+            pos = target;
             jumped = 1;
             continue;
+        }
+        if ((b & 0xC0U) != 0U) {
+            return -1;
         }
         if (b == 0U) {
             if (!jumped && after_offset != NULL) {
