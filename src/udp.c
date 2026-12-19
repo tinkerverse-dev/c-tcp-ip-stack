@@ -4,8 +4,11 @@
 
 size_t udp_build(uint8_t *out, size_t cap, uint32_t src_ip, uint32_t dst_ip,
                  uint16_t src_port, uint16_t dst_port, const uint8_t *data, size_t len) {
+    if (out == NULL || (data == NULL && len > 0U) || len > 65535U - 8U) {
+        return 0U;
+    }
     size_t tot = 8U + len;
-    if (out == NULL || cap < tot || tot > 65535U) {
+    if (cap < tot) {
         return 0U;
     }
     net_write_u16(out, src_port);

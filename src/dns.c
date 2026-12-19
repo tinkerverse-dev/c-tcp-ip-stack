@@ -45,6 +45,7 @@ size_t dns_build_query(uint8_t *out, size_t cap, uint16_t id, const char *hostna
 static int dns_read_name(const uint8_t *msg, size_t len, size_t offset, char *out, size_t cap, size_t *after_offset) {
     size_t pos = offset;
     size_t out_pos = 0U;
+    size_t wire_total = 0U;
     int jumped = 0;
     size_t jumps = 0U;
     if (after_offset != NULL) {
@@ -58,7 +59,7 @@ static int dns_read_name(const uint8_t *msg, size_t len, size_t offset, char *ou
                 return -1;
             }
             size_t target = (size_t)(((uint16_t)(b & 0x3FU) << 8) | (uint16_t)msg[pos + 1U]);
-            if (target >= len) {
+            if (target < 12U || target >= len) {
                 return -1;
             }
             if (!jumped && after_offset != NULL) {
@@ -84,10 +85,17 @@ static int dns_read_name(const uint8_t *msg, size_t len, size_t offset, char *ou
         if (pos + b > len) {
             return -1;
         }
+        wire_total += (size_t)b + 1U;
+        if (wire_total > 254U) {
+            return -1;
+        }
         if (out != NULL && out_pos > 0U && out_pos + 1U < cap) {
             out[out_pos++] = '.';
         }
         for (uint8_t k = 0U; k < b; k++) {
+            if (msg[pos + k] == 0U) {
+                return -1;
+            }
             if (out != NULL && out_pos + 1U < cap) {
                 out[out_pos++] = (char)msg[pos + k];
             }

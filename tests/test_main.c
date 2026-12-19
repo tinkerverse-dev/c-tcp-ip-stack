@@ -437,6 +437,118 @@ static void test_netstack_e2e_arp_icmp_udp_tcp_and_rst(void) {
     assert(srv_seg.ack == 901U);
 }
 
+
+static void test_hardening_overflow_rst_mtu_dns_and_fuzz(void) {
+    uint8_t buf[1536];
+    uint8_t out[1536];
+    uint8_t tiny[4];
+
+    /* 1. SIZE_MAX overflow and NULL-payload guards */
+    EthHeader eh = {{0x02U, 1U, 2U, 3U, 4U, 5U}, {0x02U, 6U, 7U, 8U, 9U, 10U}, ETH_TYPE_IPV4};
+    assert(eth_build(buf, sizeof(buf), &eh, NULL, SIZE_MAX - 5U) == 0U);
+    assert(eth_build(buf, sizeof(buf), &eh, NULL, 10U) == 0U);
+    assert(ipv4_build(buf, sizeof(buf), 1U, 2U, IP_PROTO_UDP, 1U, NULL, SIZE_MAX - 10U) == 0U);
+    assert(ipv4_build(buf, sizeof(buf), 1U, 2U, IP_PROTO_UDP, 1U, NULL, 8U) == 0U);
+    assert(udp_build(buf, sizeof(buf), 1U, 2U, 1000U, 2000U, NULL, SIZE_MAX - 4U) == 0U);
+    assert(udp_build(buf, sizeof(buf), 1U, 2U, 1000U, 2000U, NULL, 4U) == 0U);
+
+    /* 2. IPv4 fragmented packets rejected */
+    uint8_t dummy[8] = {0};
+    size_t ip_len = ipv4_build(buf, sizeof(buf), ipv4_addr(10U, 0U, 0U, 1U), ipv4_addr(10U, 0U, 0U, 2U),
+                               IP_PROTO_UDP, 7U, dummy, sizeof(dummy));
+    assert(ip_len == 28U);
+    buf[6] = 0x20U; /* MF flag set */
+    buf[10] = 0U;
+    buf[11] = 0U;
+    net_write_u16(buf + 10U, rfc1071_checksum(buf, 20U));
+    IPv4Header iph;
+    assert(ipv4_parse(buf, ip_len, &iph, NULL, NULL) != 0);
+
+    /* 3. RFC 793: incoming RST in TCP_LISTEN is ignored */
+    TcpSocket srv;
+    tcp_socket_init(&srv, TCP_LISTEN, ipv4_addr(10U, 0U, 0U, 1U), 8080U, 0U, 0U);
+    TcpSegment rst_seg = {50000U, 8080U, 100U, 0U, TCP_FLAG_RST, 0U, NULL, 0U};
+    size_t rlen = 99U;
+    assert(tcp_fsm_on_segment(&srv, &rst_seg, out, sizeof(out), &rlen) == 0);
+    assert(srv.state == TCP_LISTEN && rlen == 0U);
+
+    /* 4. Buffer-too-small errors never mutate TCP FSM state */
+    TcpSocket cli;
+    tcp_socket_init(&cli, TCP_CLOSED, ipv4_addr(10U, 0U, 0U, 2U), 12345U, ipv4_addr(10U, 0U, 0U, 1U), 8080U);
+    assert(tcp_fsm_connect(&cli, 1000U, tiny, sizeof(tiny), &rlen) != 0);
+    assert(cli.state == TCP_CLOSED && cli.snd_nxt == 0U && rlen == 0U);
+    tcp_socket_init(&cli, TCP_ESTABLISHED, ipv4_addr(10U, 0U, 0U, 2U), 12345U, ipv4_addr(10U, 0U, 0U, 1U), 8080U);
+    cli.snd_una = 10U;
+    cli.snd_nxt = 10U;
+    assert(tcp_fsm_send_data(&cli, (const uint8_t *)"abc", 3U, tiny, sizeof(tiny), &rlen) != 0);
+    assert(cli.snd_nxt == 10U && !cli.retx.active);
+    assert(tcp_fsm_close(&cli, tiny, sizeof(tiny), &rlen) != 0);
+    assert(cli.state == TCP_ESTABLISHED && cli.snd_nxt == 10U);
+
+    /* 5. Exact 1500B MTU (1472B UDP payload) echo + small reply_cap counter invariance */
+    NetStack ns;
+    uint8_t smac[ETH_ALEN] = {0x02U, 1U, 2U, 3U, 4U, 5U};
+    uint8_t cmac[ETH_ALEN] = {0x02U, 6U, 7U, 8U, 9U, 10U};
+    uint32_t sip = ipv4_addr(10U, 77U, 0U, 2U);
+    uint32_t cip = ipv4_addr(10U, 77U, 0U, 1U);
+    netstack_init(&ns, smac, sip);
+    netstack_enable_udp_echo(&ns, 7777U);
+    netstack_enable_tcp_echo(&ns, 8080U);
+
+    uint8_t max_udp_payload[1472];
+    memset(max_udp_payload, 'Z', sizeof(max_udp_payload));
+    uint8_t ubuf[1480];
+    size_t ulen = udp_build(ubuf, sizeof(ubuf), cip, sip, 40000U, 7777U, max_udp_payload, sizeof(max_udp_payload));
+    assert(ulen == 1480U);
+    size_t flen = build_eth_ipv4(buf, sizeof(buf), smac, cmac, cip, sip, IP_PROTO_UDP, ubuf, ulen);
+    assert(flen == 1514U);
+    assert(netstack_process_frame(&ns, buf, flen, out, sizeof(out)) == 1514U);
+    assert(ns.udp_replies_sent == 1U);
+    assert(netstack_process_frame(&ns, buf, flen, tiny, sizeof(tiny)) == 0U);
+    assert(ns.udp_replies_sent == 1U);
+
+    /* 6. Invalid ARP opcode does not pollute ARP cache */
+    uint8_t bad_arp[28] = {0};
+    net_write_u16(bad_arp, 1U);
+    net_write_u16(bad_arp + 2U, ETH_TYPE_IPV4);
+    bad_arp[4] = 6U;
+    bad_arp[5] = 4U;
+    net_write_u16(bad_arp + 6U, 99U);
+    memcpy(bad_arp + 8U, cmac, ETH_ALEN);
+    net_write_u32(bad_arp + 14U, ipv4_addr(10U, 77U, 0U, 99U));
+    EthHeader eth_bad_arp = {{0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU}, {0x02U, 6U, 7U, 8U, 9U, 10U}, ETH_TYPE_ARP};
+    flen = eth_build(buf, sizeof(buf), &eth_bad_arp, bad_arp, sizeof(bad_arp));
+    assert(netstack_process_frame(&ns, buf, flen, out, sizeof(out)) == 0U);
+    assert(arp_cache_lookup(&ns, ipv4_addr(10U, 77U, 0U, 99U)) == NULL);
+
+    /* 7. DNS compression pointer into 12-byte header rejected */
+    uint8_t bad_dns[28];
+    memset(bad_dns, 0, sizeof(bad_dns));
+    net_write_u16(bad_dns, 0x1234U);
+    net_write_u16(bad_dns + 6U, 1U);
+    bad_dns[12] = 0xC0U;
+    bad_dns[13] = 0x04U;
+    net_write_u16(bad_dns + 14U, 1U);
+    net_write_u16(bad_dns + 16U, 1U);
+    net_write_u16(bad_dns + 22U, 4U);
+    char dname[64];
+    uint32_t dip = 0U;
+    assert(dns_parse_first_a_record(bad_dns, sizeof(bad_dns), 0x1234U, dname, sizeof(dname), &dip) != 0);
+
+    /* 8. Deterministic 4096-frame fuzzing of netstack_process_frame under ASan+UBSan */
+    uint32_t seed = 0x51A7C0DEU;
+    for (int iter = 0; iter < 4096; iter++) {
+        uint8_t fuzz[256];
+        seed = seed * 1664525U + 1013904223U;
+        size_t sz = (size_t)(seed % sizeof(fuzz));
+        for (size_t k = 0U; k < sz; k++) {
+            seed = seed * 1664525U + 1013904223U;
+            fuzz[k] = (uint8_t)(seed >> 24);
+        }
+        (void)netstack_process_frame(&ns, fuzz, sz, out, sizeof(out));
+    }
+}
+
 int main(void) {
     test_checksum_and_endianness();
     test_ethernet_module();
@@ -446,6 +558,7 @@ int main(void) {
     test_dns_module_compression_and_malformed();
     test_tcp_wire_parse_fsm_ooo_zerownd_wrap_and_rst();
     test_netstack_e2e_arp_icmp_udp_tcp_and_rst();
-    printf("c-tcp-ip-stack: 8/8 protocol suites passed\n");
+    test_hardening_overflow_rst_mtu_dns_and_fuzz();
+    printf("c-tcp-ip-stack: 9/9 protocol suites passed\n");
     return 0;
 }

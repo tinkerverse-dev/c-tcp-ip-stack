@@ -19,7 +19,10 @@ int eth_parse(const uint8_t *buf, size_t len, EthHeader *hdr, const uint8_t **pa
 }
 
 size_t eth_build(uint8_t *out, size_t cap, const EthHeader *hdr, const uint8_t *payload, size_t payload_len) {
-    if (out == NULL || hdr == NULL || cap < ETH_HLEN + payload_len) {
+    if (out == NULL || hdr == NULL || (payload == NULL && payload_len > 0U)) {
+        return 0U;
+    }
+    if (cap < ETH_HLEN || payload_len > cap - ETH_HLEN) {
         return 0U;
     }
     memcpy(out, hdr->dst, ETH_ALEN);

@@ -75,7 +75,7 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
 
     if (eth.ethertype == ETH_TYPE_ARP) {
         ArpPacket arp;
-        if (arp_parse(eth_payload, eth_plen, &arp) != 0) {
+        if (arp_parse(eth_payload, eth_plen, &arp) != 0 || (arp.opcode != 1U && arp.opcode != 2U)) {
             return 0U;
         }
         arp_cache_update(ns, arp.spa, arp.sha);
@@ -86,8 +86,11 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
             memcpy(rep_eth.dst, arp.sha, ETH_ALEN);
             memcpy(rep_eth.src, ns->local_mac, ETH_ALEN);
             rep_eth.ethertype = ETH_TYPE_ARP;
-            ns->arp_replies_sent++;
-            return eth_build(reply_frame, reply_cap, &rep_eth, arp_rep, alen);
+            size_t out_len = eth_build(reply_frame, reply_cap, &rep_eth, arp_rep, alen);
+            if (out_len > 0U) {
+                ns->arp_replies_sent++;
+            }
+            return out_len;
         }
         return 0U;
     }
@@ -112,8 +115,11 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
                 memcpy(rep_eth.dst, eth.src, ETH_ALEN);
                 memcpy(rep_eth.src, ns->local_mac, ETH_ALEN);
                 rep_eth.ethertype = ETH_TYPE_IPV4;
-                ns->icmp_replies_sent++;
-                return eth_build(reply_frame, reply_cap, &rep_eth, ip_rep, ip_len);
+                size_t out_len = eth_build(reply_frame, reply_cap, &rep_eth, ip_rep, ip_len);
+                if (out_len > 0U) {
+                    ns->icmp_replies_sent++;
+                }
+                return out_len;
             }
             return 0U;
         }
@@ -124,12 +130,15 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
             size_t udp_dlen = 0U;
             if (udp_parse(ip_payload, ip_plen, ip.src_ip, ip.dst_ip, &uh, &udp_data, &udp_dlen) == 0
                 && uh.dst_port == ns->udp_echo_port) {
-                uint8_t udp_rep[1472];
+                uint8_t udp_rep[1480];
                 size_t ulen = udp_build(udp_rep, sizeof(udp_rep), ns->local_ip, ip.src_ip,
                                         ns->udp_echo_port, uh.src_port, udp_data, udp_dlen);
                 if (ulen > 0U) {
-                    ns->udp_replies_sent++;
-                    return wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_UDP, udp_rep, ulen, reply_frame, reply_cap);
+                    size_t out_len = wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_UDP, udp_rep, ulen, reply_frame, reply_cap);
+                    if (out_len > 0U) {
+                        ns->udp_replies_sent++;
+                    }
+                    return out_len;
                 }
             }
             return 0U;
@@ -155,8 +164,11 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
                     && (ns->tcp_conn.remote_ip != ip.src_ip || ns->tcp_conn.remote_port != seg.src_port)) {
                     tcp_rlen = tcp_build_rst(ns->local_ip, ip.src_ip, &seg, tcp_rep, sizeof(tcp_rep));
                     if (tcp_rlen > 0U) {
-                        ns->tcp_rsts_sent++;
-                        return wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                        size_t out_len = wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                        if (out_len > 0U) {
+                            ns->tcp_rsts_sent++;
+                        }
+                        return out_len;
                     }
                     return 0U;
                 }
@@ -181,16 +193,26 @@ size_t netstack_process_frame(NetStack *ns, const uint8_t *frame, size_t len, ui
                 }
 
                 if (tcp_rlen > 0U) {
-                    ns->tcp_replies_sent++;
-                    return wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                    size_t out_len = wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                    if (out_len > 0U) {
+                        if (tcp_rlen >= 14U && (tcp_rep[13] & TCP_FLAG_RST) != 0U) {
+                            ns->tcp_rsts_sent++;
+                        } else {
+                            ns->tcp_replies_sent++;
+                        }
+                    }
+                    return out_len;
                 }
                 return 0U;
             }
 
             tcp_rlen = tcp_build_rst(ns->local_ip, ip.src_ip, &seg, tcp_rep, sizeof(tcp_rep));
             if (tcp_rlen > 0U) {
-                ns->tcp_rsts_sent++;
-                return wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                size_t out_len = wrap_ipv4_eth(ns, eth.src, ip.src_ip, IP_PROTO_TCP, tcp_rep, tcp_rlen, reply_frame, reply_cap);
+                if (out_len > 0U) {
+                    ns->tcp_rsts_sent++;
+                }
+                return out_len;
             }
         }
     }

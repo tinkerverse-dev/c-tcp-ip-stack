@@ -22,8 +22,11 @@ static size_t build_raw_segment(uint32_t local_ip, uint32_t remote_ip, uint16_t 
                                 uint16_t remote_port, uint8_t flags, uint32_t seq, uint32_t ack,
                                 uint16_t window, const uint8_t *payload, size_t plen,
                                 uint8_t *out, size_t cap) {
+    if (out == NULL || (payload == NULL && plen > 0U) || plen > 65535U - 20U) {
+        return 0U;
+    }
     size_t tot = 20U + plen;
-    if (out == NULL || cap < tot || tot > 65535U) {
+    if (cap < tot) {
         return 0U;
     }
     memset(out, 0, 20U);
@@ -102,36 +105,54 @@ void tcp_socket_init(TcpSocket *sock, TcpState initial, uint32_t lip, uint16_t l
 }
 
 int tcp_fsm_connect(TcpSocket *sock, uint32_t isn, uint8_t *seg_out, size_t cap, size_t *out_len) {
-    if (sock == NULL || out_len == NULL || sock->state != TCP_CLOSED) {
+    if (sock == NULL || seg_out == NULL || out_len == NULL || cap < 20U || sock->state != TCP_CLOSED) {
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
+        return -1;
+    }
+    size_t built = build_segment(sock, TCP_FLAG_SYN, isn, 0U, NULL, 0U, seg_out, cap);
+    if (built == 0U) {
+        *out_len = 0U;
         return -1;
     }
     sock->snd_una = isn;
     sock->snd_nxt = isn + 1U;
     sock->state = TCP_SYN_SENT;
-    *out_len = build_segment(sock, TCP_FLAG_SYN, isn, 0U, NULL, 0U, seg_out, cap);
-    return (*out_len > 0U) ? 0 : -1;
+    *out_len = built;
+    return 0;
 }
 
 int tcp_fsm_send_data(TcpSocket *sock, const uint8_t *data, size_t len, uint8_t *seg_out, size_t cap, size_t *out_len) {
-    if (sock == NULL || data == NULL || out_len == NULL) {
+    if (sock == NULL || data == NULL || seg_out == NULL || out_len == NULL) {
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
         return -1;
     }
-    if (sock->state != TCP_ESTABLISHED || len == 0U || len > sizeof(sock->retx.data) || sock->retx.active) {
+    if (sock->state != TCP_ESTABLISHED || len == 0U || len > sizeof(sock->retx.data) || sock->retx.active || cap < 20U + len) {
+        *out_len = 0U;
         return -1;
     }
     uint32_t in_flight = sock->snd_nxt - sock->snd_una;
     if (sock->snd_wnd == 0U || in_flight >= sock->snd_wnd || len > (size_t)(sock->snd_wnd - in_flight)) {
+        *out_len = 0U;
         return -1;
     }
     uint32_t seq = sock->snd_nxt;
+    size_t built = build_segment(sock, TCP_FLAG_ACK | TCP_FLAG_PSH, seq, sock->rcv_nxt, data, len, seg_out, cap);
+    if (built == 0U) {
+        *out_len = 0U;
+        return -1;
+    }
     sock->snd_nxt += (uint32_t)len;
     sock->retx.seq = seq;
     sock->retx.len = len;
     memcpy(sock->retx.data, data, len);
     sock->retx.retries = 0;
     sock->retx.active = 1;
-    *out_len = build_segment(sock, TCP_FLAG_ACK | TCP_FLAG_PSH, seq, sock->rcv_nxt, data, len, seg_out, cap);
-    return (*out_len > 0U) ? 0 : -1;
+    *out_len = built;
+    return 0;
 }
 
 int tcp_fsm_tick_retransmit(TcpSocket *sock, uint8_t *seg_out, size_t cap, size_t *out_len) {
@@ -155,21 +176,25 @@ int tcp_fsm_tick_retransmit(TcpSocket *sock, uint8_t *seg_out, size_t cap, size_
 }
 
 int tcp_fsm_close(TcpSocket *sock, uint8_t *seg_out, size_t cap, size_t *out_len) {
-    if (sock == NULL || out_len == NULL) {
+    if (sock == NULL || seg_out == NULL || out_len == NULL || cap < 20U) {
+        if (out_len != NULL) {
+            *out_len = 0U;
+        }
         return -1;
     }
-    if (sock->state == TCP_ESTABLISHED) {
-        uint32_t seq = sock->snd_nxt++;
-        sock->state = TCP_FIN_WAIT_1;
-        *out_len = build_segment(sock, TCP_FLAG_FIN | TCP_FLAG_ACK, seq, sock->rcv_nxt, NULL, 0U, seg_out, cap);
-        return (*out_len > 0U) ? 0 : -1;
+    if (sock->state == TCP_ESTABLISHED || sock->state == TCP_CLOSE_WAIT) {
+        uint32_t seq = sock->snd_nxt;
+        size_t built = build_segment(sock, TCP_FLAG_FIN | TCP_FLAG_ACK, seq, sock->rcv_nxt, NULL, 0U, seg_out, cap);
+        if (built == 0U) {
+            *out_len = 0U;
+            return -1;
+        }
+        sock->snd_nxt++;
+        sock->state = (sock->state == TCP_ESTABLISHED) ? TCP_FIN_WAIT_1 : TCP_LAST_ACK;
+        *out_len = built;
+        return 0;
     }
-    if (sock->state == TCP_CLOSE_WAIT) {
-        uint32_t seq = sock->snd_nxt++;
-        sock->state = TCP_LAST_ACK;
-        *out_len = build_segment(sock, TCP_FLAG_FIN | TCP_FLAG_ACK, seq, sock->rcv_nxt, NULL, 0U, seg_out, cap);
-        return (*out_len > 0U) ? 0 : -1;
-    }
+    *out_len = 0U;
     return -1;
 }
 
@@ -197,6 +222,9 @@ int tcp_fsm_on_segment(TcpSocket *sock, const TcpSegment *seg, uint8_t *reply_ou
     }
 
     if ((seg->flags & TCP_FLAG_RST) != 0U) {
+        if (sock->state == TCP_LISTEN) {
+            return 0;
+        }
         sock->state = TCP_CLOSED;
         sock->retx.active = 0;
         return 0;

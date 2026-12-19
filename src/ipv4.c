@@ -14,6 +14,10 @@ int ipv4_parse(const uint8_t *buf, size_t len, IPv4Header *hdr, const uint8_t **
     if (rfc1071_checksum(buf, ihl) != 0U) {
         return -1;
     }
+    uint16_t flags_frag = net_read_u16(buf + 6U);
+    if ((flags_frag & 0x3FFFU) != 0U) {
+        return -1;
+    }
     uint16_t tot = net_read_u16(buf + 2U);
     if (tot < ihl || tot > len) {
         return -1;
@@ -36,8 +40,11 @@ int ipv4_parse(const uint8_t *buf, size_t len, IPv4Header *hdr, const uint8_t **
 
 size_t ipv4_build(uint8_t *out, size_t cap, uint32_t src_ip, uint32_t dst_ip, uint8_t proto,
                   uint16_t ident, const uint8_t *payload, size_t payload_len) {
+    if (out == NULL || (payload == NULL && payload_len > 0U) || payload_len > 65535U - 20U) {
+        return 0U;
+    }
     size_t tot = 20U + payload_len;
-    if (out == NULL || cap < tot || tot > 65535U) {
+    if (cap < tot) {
         return 0U;
     }
     memset(out, 0, 20U);
