@@ -1,5 +1,8 @@
 # c-tcp-ip-stack
 
+[![CI](https://github.com/tinkerverse-dev/c-tcp-ip-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/tinkerverse-dev/c-tcp-ip-stack/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A layered TCP/IP protocol stack written in C11 with zero external dependencies. It implements Ethernet II framing, ARP resolution with a bounded cache, IPv4 parsing and RFC 1071 checksums, ICMP Echo Reply, RFC 768 UDP datagrams, RFC 1035 DNS queries and compression-aware response decoding, an 11-state TCP state machine with modular sequence arithmetic and retransmission tracking, and a Linux `/dev/net/tun` (`TUNSETIFF`) TAP driver.
 
 ## Packet and Layer Architecture
